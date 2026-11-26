@@ -118,6 +118,28 @@ impl Database {
 			")?;
 			self.conn.pragma_update(None, "user_version", 3)?;
 		}
+		if version < 4 {
+			self.conn.execute_batch("
+				CREATE TABLE roles (
+					id          TEXT PRIMARY KEY,
+					name        TEXT NOT NULL UNIQUE,
+					description TEXT NOT NULL DEFAULT '',
+					created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+					updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+				);
+
+				CREATE TABLE role_capabilities (
+					role_id    TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+					capability TEXT NOT NULL,
+					PRIMARY KEY (role_id, capability)
+				);
+				CREATE INDEX idx_role_caps_role ON role_capabilities(role_id);
+
+				ALTER TABLE tasks ADD COLUMN role_id TEXT REFERENCES roles(id) ON DELETE SET NULL;
+				CREATE INDEX idx_tasks_role ON tasks(role_id);
+			")?;
+			self.conn.pragma_update(None, "user_version", 4)?;
+		}
 		Ok(())
 	}
 }

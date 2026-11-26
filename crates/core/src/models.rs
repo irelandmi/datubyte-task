@@ -32,6 +32,7 @@ pub struct Task {
 	pub status: String,
 	pub priority: String,
 	pub assignee: Option<String>,
+	pub role_id: Option<String>,
 	pub labels: Vec<Label>,
 	#[serde(default)]
 	pub children: Vec<Task>,
@@ -39,6 +40,16 @@ pub struct Task {
 	pub outputs: Vec<TaskOutput>,
 	#[serde(default)]
 	pub dependencies: Vec<String>,
+	pub created_at: String,
+	pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Role {
+	pub id: String,
+	pub name: String,
+	pub description: String,
+	pub capabilities: Vec<String>,
 	pub created_at: String,
 	pub updated_at: String,
 }
@@ -120,6 +131,7 @@ pub struct CreateTask {
 	#[serde(default = "default_priority")]
 	pub priority: String,
 	pub assignee: Option<String>,
+	pub role_id: Option<String>,
 	#[serde(default)]
 	pub labels: Vec<String>,
 }
@@ -141,6 +153,7 @@ pub struct UpdateTask {
 	pub priority: Option<String>,
 	pub assignee: Option<String>,
 	pub kind: Option<String>,
+	pub role_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,4 +180,21 @@ pub struct TaskFilter {
 	pub label: Option<String>,
 	pub kind: Option<String>,
 	pub parent_id: Option<String>,
+	pub role_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateRole {
+	pub name: String,
+	#[serde(default)]
+	pub description: String,
+	#[serde(default)]
+	pub capabilities: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct UpdateRole {
+	pub name: Option<String>,
+	pub description: Option<String>,
+	pub capabilities: Option<Vec<String>>,
 }

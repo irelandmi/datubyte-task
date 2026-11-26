@@ -38,7 +38,7 @@ fn days_to_ymd(days: u64) -> (u64, u64, u64) {
 	(y, m, d)
 }
 
-const TASK_COLUMNS: &str = "id, project_id, epic_id, parent_id, kind, title, description, status, priority, assignee, created_at, updated_at";
+const TASK_COLUMNS: &str = "id, project_id, epic_id, parent_id, kind, title, description, status, priority, assignee, role_id, created_at, updated_at";
 
 fn row_to_task(row: &rusqlite::Row) -> rusqlite::Result<Task> {
 	Ok(Task {
@@ -52,12 +52,13 @@ fn row_to_task(row: &rusqlite::Row) -> rusqlite::Result<Task> {
 		status: row.get(7)?,
 		priority: row.get(8)?,
 		assignee: row.get(9)?,
+		role_id: row.get(10)?,
 		labels: vec![],
 		children: vec![],
 		outputs: vec![],
 		dependencies: vec![],
-		created_at: row.get(10)?,
-		updated_at: row.get(11)?,
+		created_at: row.get(11)?,
+		updated_at: row.get(12)?,
 	})
 }
 
@@ -284,6 +285,10 @@ impl Database {
 			param_values.push(parent_id.clone());
 			sql.push_str(&format!(" AND parent_id = ?{}", param_values.len()));
 		}
+		if let Some(ref role_id) = filter.role_id {
+			param_values.push(role_id.clone());
+			sql.push_str(&format!(" AND role_id = ?{}", param_values.len()));
+		}
 		sql.push_str(" ORDER BY created_at");
 
 		let mut stmt = self.conn.prepare(&sql)?;
@@ -312,8 +317,8 @@ impl Database {
 		self.conn.execute_batch("BEGIN")?;
 		let result = (|| -> Result<()> {
 			self.conn.execute(
-				"INSERT INTO tasks (id, project_id, epic_id, parent_id, kind, title, description, priority, assignee, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-				params![id, project.id, epic_id, input.parent_id, input.kind, input.title, input.description, input.priority, input.assignee, ts, ts],
+				"INSERT INTO tasks (id, project_id, epic_id, parent_id, kind, title, description, priority, assignee, role_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+				params![id, project.id, epic_id, input.parent_id, input.kind, input.title, input.description, input.priority, input.assignee, input.role_id, ts, ts],
 			)?;
 			for label_name in &input.labels {
 				if let Ok(label) = self.get_label_by_name(label_name) {
@@ -371,10 +376,11 @@ impl Database {
 		let priority = input.priority.unwrap_or(task.priority);
 		let kind = input.kind.unwrap_or(task.kind);
 		let assignee = if input.assignee.is_some() { input.assignee } else { old_assignee.clone() };
+		let role_id = if input.role_id.is_some() { input.role_id } else { task.role_id };
 		let ts = now();
 		self.conn.execute(
-			"UPDATE tasks SET title = ?1, description = ?2, epic_id = ?3, status = ?4, priority = ?5, assignee = ?6, kind = ?7, updated_at = ?8 WHERE id = ?9",
-			params![title, description, epic_id, status, priority, assignee, kind, ts, task.id],
+			"UPDATE tasks SET title = ?1, description = ?2, epic_id = ?3, status = ?4, priority = ?5, assignee = ?6, kind = ?7, role_id = ?8, updated_at = ?9 WHERE id = ?10",
+			params![title, description, epic_id, status, priority, assignee, kind, role_id, ts, task.id],
 		)?;
 		let updated = self.get_task(&task.id)?;
 		if updated.status != old_status {
@@ -656,6 +662,144 @@ impl Database {
 		Ok(false)
 	}
 
+	// --- Roles ---
+
+	pub fn list_roles(&self) -> Result<Vec<Role>> {
+		let mut stmt = self.conn.prepare(
+			"SELECT id, name, description, created_at, updated_at FROM roles ORDER BY name",
+		)?;
+		let rows = stmt.query_map([], |row| {
+			Ok(Role {
+				id: row.get(0)?,
+				name: row.get(1)?,
+				description: row.get(2)?,
+				capabilities: vec![],
+				created_at: row.get(3)?,
+				updated_at: row.get(4)?,
+			})
+		})?;
+		let mut roles: Vec<Role> = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+		for role in &mut roles {
+			role.capabilities = self.get_role_capabilities(&role.id)?;
+		}
+		Ok(roles)
+	}
+
+	pub fn create_role(&self, input: CreateRole) -> Result<Role> {
+		let id = new_id();
+		let ts = now();
+		self.conn.execute_batch("BEGIN")?;
+		let result = (|| -> Result<()> {
+			self.conn.execute(
+				"INSERT INTO roles (id, name, description, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+				params![id, input.name, input.description, ts, ts],
+			)?;
+			for cap in &input.capabilities {
+				self.conn.execute(
+					"INSERT OR IGNORE INTO role_capabilities (role_id, capability) VALUES (?1, ?2)",
+					params![id, cap],
+				)?;
+			}
+			self.conn.execute_batch("COMMIT")?;
+			Ok(())
+		})();
+		if result.is_err() {
+			let _ = self.conn.execute_batch("ROLLBACK");
+		}
+		result?;
+		self.get_role(&id)
+	}
+
+	pub fn get_role(&self, id: &str) -> Result<Role> {
+		let resolved = lookup_id(&self.conn, "roles", id)?;
+		let mut role = self.conn
+			.query_row(
+				"SELECT id, name, description, created_at, updated_at FROM roles WHERE id = ?1",
+				params![resolved],
+				|row| {
+					Ok(Role {
+						id: row.get(0)?,
+						name: row.get(1)?,
+						description: row.get(2)?,
+						capabilities: vec![],
+						created_at: row.get(3)?,
+						updated_at: row.get(4)?,
+					})
+				},
+			)
+			.map_err(|_| Error::NotFound(format!("role {id}")))?;
+		role.capabilities = self.get_role_capabilities(&role.id)?;
+		Ok(role)
+	}
+
+	pub fn get_role_by_name(&self, name: &str) -> Result<Role> {
+		let mut role = self.conn
+			.query_row(
+				"SELECT id, name, description, created_at, updated_at FROM roles WHERE name = ?1",
+				params![name],
+				|row| {
+					Ok(Role {
+						id: row.get(0)?,
+						name: row.get(1)?,
+						description: row.get(2)?,
+						capabilities: vec![],
+						created_at: row.get(3)?,
+						updated_at: row.get(4)?,
+					})
+				},
+			)
+			.map_err(|_| Error::NotFound(format!("role {name}")))?;
+		role.capabilities = self.get_role_capabilities(&role.id)?;
+		Ok(role)
+	}
+
+	pub fn update_role(&self, id: &str, input: UpdateRole) -> Result<Role> {
+		let role = self.get_role(id)?;
+		let name = input.name.unwrap_or(role.name);
+		let description = input.description.unwrap_or(role.description);
+		let ts = now();
+		self.conn.execute_batch("BEGIN")?;
+		let result = (|| -> Result<()> {
+			self.conn.execute(
+				"UPDATE roles SET name = ?1, description = ?2, updated_at = ?3 WHERE id = ?4",
+				params![name, description, ts, role.id],
+			)?;
+			if let Some(caps) = input.capabilities {
+				self.conn.execute(
+					"DELETE FROM role_capabilities WHERE role_id = ?1",
+					params![role.id],
+				)?;
+				for cap in &caps {
+					self.conn.execute(
+						"INSERT OR IGNORE INTO role_capabilities (role_id, capability) VALUES (?1, ?2)",
+						params![role.id, cap],
+					)?;
+				}
+			}
+			self.conn.execute_batch("COMMIT")?;
+			Ok(())
+		})();
+		if result.is_err() {
+			let _ = self.conn.execute_batch("ROLLBACK");
+		}
+		result?;
+		self.get_role(&role.id)
+	}
+
+	pub fn delete_role(&self, id: &str) -> Result<()> {
+		let role = self.get_role(id)?;
+		self.conn.execute("DELETE FROM roles WHERE id = ?1", params![role.id])?;
+		Ok(())
+	}
+
+	fn get_role_capabilities(&self, role_id: &str) -> Result<Vec<String>> {
+		let mut stmt = self.conn.prepare(
+			"SELECT capability FROM role_capabilities WHERE role_id = ?1 ORDER BY capability",
+		)?;
+		let rows = stmt.query_map(params![role_id], |row| row.get::<_, String>(0))?;
+		rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
+	}
+
 	fn get_task_labels(&self, task_id: &str) -> Result<Vec<Label>> {
 		let mut stmt = self.conn.prepare(
 			"SELECT l.id, l.name, l.color FROM labels l JOIN task_labels tl ON l.id = tl.label_id WHERE tl.task_id = ?1",
@@ -732,6 +876,7 @@ mod tests {
 			priority: "high".into(),
 			assignee: Some("alice".into()),
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 		assert_eq!(t.status, "todo");
 		assert_eq!(t.priority, "high");
@@ -759,6 +904,7 @@ mod tests {
 				priority: "medium".into(),
 				assignee: None,
 				labels: vec![],
+				role_id: None,
 			}).unwrap();
 			assert_eq!(t.kind, *kind);
 		}
@@ -780,6 +926,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 
 		let child = db.create_task(&p.id, CreateTask {
@@ -791,6 +938,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 		assert_eq!(child.parent_id.as_deref(), Some(parent.id.as_str()));
 
@@ -812,6 +960,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 		db.create_task(&p.id, CreateTask {
 			title: "Child".into(),
@@ -822,6 +971,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 
 		db.delete_task(&parent.id).unwrap();
@@ -842,6 +992,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 		db.create_task(&p.id, CreateTask {
 			title: "A story".into(),
@@ -852,6 +1003,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 
 		let bugs = db.list_tasks(&p.id, &TaskFilter { kind: Some("bug".into()), ..Default::default() }).unwrap();
@@ -872,6 +1024,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 		let t = db.update_task(&t.id, UpdateTask { kind: Some("bug".into()), ..Default::default() }).unwrap();
 		assert_eq!(t.kind, "bug");
@@ -892,6 +1045,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec!["bug".into()],
+			role_id: None,
 		}).unwrap();
 		assert_eq!(t.labels.len(), 1);
 		assert_eq!(t.labels[0].name, "bug");
@@ -916,6 +1070,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 		db.delete_epic(&e.id).unwrap();
 		let tasks = db.list_tasks(&p.id, &TaskFilter::default()).unwrap();
@@ -944,6 +1099,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 		let backlog = db.get_backlog_epic(&p.id).unwrap();
 		assert_eq!(t.epic_id, backlog.id);
@@ -962,6 +1118,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 		assert_eq!(t.epic_id, e.id);
 	}
@@ -979,6 +1136,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 		let t = db.update_task(&t.id, UpdateTask { status: Some("blocked".into()), ..Default::default() }).unwrap();
 		assert_eq!(t.status, "blocked");
@@ -997,6 +1155,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 
 		let o = db.add_task_output(&t.id, CreateTaskOutput {
@@ -1033,6 +1192,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 		let b = db.create_task(&p.id, CreateTask {
 			title: "B".into(),
@@ -1043,6 +1203,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 
 		// A depends on B
@@ -1089,6 +1250,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 		let b = db.create_task(&p.id, CreateTask {
 			title: "B".into(),
@@ -1099,6 +1261,7 @@ mod tests {
 			priority: "medium".into(),
 			assignee: None,
 			labels: vec![],
+			role_id: None,
 		}).unwrap();
 
 		db.add_dependency(&a.id, &b.id).unwrap();
@@ -1128,5 +1291,97 @@ mod tests {
 		let p = db.create_project(CreateProject { name: "Test".into(), description: "".into() }).unwrap();
 		let fetched = db.get_project(&p.id).unwrap();
 		assert_eq!(fetched.id, p.id);
+	}
+
+	#[test]
+	fn test_role_crud() {
+		let db = test_db();
+		let r = db.create_role(CreateRole {
+			name: "coder".into(),
+			description: "writes code".into(),
+			capabilities: vec!["code".into(), "review".into()],
+		}).unwrap();
+		assert_eq!(r.name, "coder");
+		assert_eq!(r.capabilities, vec!["code", "review"]);
+
+		let roles = db.list_roles().unwrap();
+		assert_eq!(roles.len(), 1);
+
+		let r = db.update_role(&r.id, UpdateRole {
+			description: Some("writes and reviews code".into()),
+			capabilities: Some(vec!["code".into(), "review".into(), "test".into()]),
+			..Default::default()
+		}).unwrap();
+		assert_eq!(r.description, "writes and reviews code");
+		assert_eq!(r.capabilities.len(), 3);
+
+		let fetched = db.get_role(&r.id).unwrap();
+		assert_eq!(fetched.name, "coder");
+
+		let by_name = db.get_role_by_name("coder").unwrap();
+		assert_eq!(by_name.id, r.id);
+
+		db.delete_role(&r.id).unwrap();
+		assert!(db.list_roles().unwrap().is_empty());
+	}
+
+	#[test]
+	fn test_task_with_role() {
+		let db = test_db();
+		let (p, e) = create_project_and_epic(&db);
+		let r = db.create_role(CreateRole {
+			name: "classifier".into(),
+			description: "".into(),
+			capabilities: vec!["classify".into()],
+		}).unwrap();
+
+		let t = db.create_task(&p.id, CreateTask {
+			title: "Classify document".into(),
+			description: "".into(),
+			epic_id: Some(e.id.clone()),
+			parent_id: None,
+			kind: "task".into(),
+			priority: "medium".into(),
+			assignee: None,
+			role_id: Some(r.id.clone()),
+			labels: vec![],
+		}).unwrap();
+		assert_eq!(t.role_id.as_deref(), Some(r.id.as_str()));
+
+		// Filter by role
+		let tasks = db.list_tasks(&p.id, &TaskFilter { role_id: Some(r.id.clone()), ..Default::default() }).unwrap();
+		assert_eq!(tasks.len(), 1);
+		assert_eq!(tasks[0].id, t.id);
+
+		let no_match = db.list_tasks(&p.id, &TaskFilter { role_id: Some("nonexistent".into()), ..Default::default() }).unwrap();
+		assert!(no_match.is_empty());
+	}
+
+	#[test]
+	fn test_role_delete_nullifies_task() {
+		let db = test_db();
+		let (p, e) = create_project_and_epic(&db);
+		let r = db.create_role(CreateRole {
+			name: "extractor".into(),
+			description: "".into(),
+			capabilities: vec![],
+		}).unwrap();
+
+		let t = db.create_task(&p.id, CreateTask {
+			title: "Extract".into(),
+			description: "".into(),
+			epic_id: Some(e.id.clone()),
+			parent_id: None,
+			kind: "task".into(),
+			priority: "medium".into(),
+			assignee: None,
+			role_id: Some(r.id.clone()),
+			labels: vec![],
+		}).unwrap();
+		assert!(t.role_id.is_some());
+
+		db.delete_role(&r.id).unwrap();
+		let t = db.get_task(&t.id).unwrap();
+		assert!(t.role_id.is_none());
 	}
 }

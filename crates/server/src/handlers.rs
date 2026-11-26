@@ -292,6 +292,46 @@ pub struct AddDependencyBody {
 	pub depends_on: String,
 }
 
+// --- Roles ---
+
+pub async fn list_roles(State(state): State<AppState>) -> R<Vec<Role>> {
+	let db = state.db.lock().unwrap();
+	Ok(Json(db.list_roles()?))
+}
+
+pub async fn create_role(State(state): State<AppState>, Json(input): Json<CreateRole>) -> R<Role> {
+	let db = state.db.lock().unwrap();
+	let r = db.create_role(input)?;
+	broadcast(&state.tx, "role_created", None, None);
+	Ok(Json(r))
+}
+
+pub async fn get_role(State(state): State<AppState>, Path(id): Path<String>) -> R<Role> {
+	let db = state.db.lock().unwrap();
+	Ok(Json(db.get_role(&id)?))
+}
+
+pub async fn update_role(
+	State(state): State<AppState>,
+	Path(id): Path<String>,
+	Json(input): Json<UpdateRole>,
+) -> R<Role> {
+	let db = state.db.lock().unwrap();
+	let r = db.update_role(&id, input)?;
+	broadcast(&state.tx, "role_updated", None, None);
+	Ok(Json(r))
+}
+
+pub async fn delete_role(
+	State(state): State<AppState>,
+	Path(id): Path<String>,
+) -> std::result::Result<StatusCode, AppError> {
+	let db = state.db.lock().unwrap();
+	db.delete_role(&id)?;
+	broadcast(&state.tx, "role_deleted", None, None);
+	Ok(StatusCode::NO_CONTENT)
+}
+
 // --- Labels ---
 
 pub async fn list_labels(State(state): State<AppState>) -> R<Vec<Label>> {
