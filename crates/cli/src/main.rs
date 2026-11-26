@@ -28,6 +28,10 @@ enum Commands {
 		#[command(subcommand)]
 		cmd: TaskCmd,
 	},
+	Role {
+		#[command(subcommand)]
+		cmd: RoleCmd,
+	},
 	Label {
 		#[command(subcommand)]
 		cmd: LabelCmd,
@@ -97,6 +101,8 @@ enum TaskCmd {
 		kind: Option<String>,
 		#[arg(long)]
 		parent: Option<String>,
+		#[arg(long)]
+		role: Option<String>,
 	},
 	Create {
 		#[arg(long)]
@@ -112,6 +118,8 @@ enum TaskCmd {
 		priority: String,
 		#[arg(long)]
 		assignee: Option<String>,
+		#[arg(long)]
+		role: Option<String>,
 		#[arg(long)]
 		label: Vec<String>,
 	},
@@ -134,6 +142,8 @@ enum TaskCmd {
 		epic: Option<String>,
 		#[arg(long, name = "type")]
 		kind: Option<String>,
+		#[arg(long)]
+		role: Option<String>,
 	},
 	Output {
 		id: String,
@@ -166,6 +176,33 @@ enum TaskCmd {
 	},
 	Events {
 		id: String,
+	},
+	Delete {
+		id: String,
+	},
+}
+
+#[derive(Subcommand)]
+enum RoleCmd {
+	List,
+	Create {
+		name: String,
+		#[arg(long, default_value = "")]
+		description: String,
+		#[arg(long = "cap")]
+		capabilities: Vec<String>,
+	},
+	Show {
+		id: String,
+	},
+	Update {
+		id: String,
+		#[arg(long)]
+		name: Option<String>,
+		#[arg(long)]
+		description: Option<String>,
+		#[arg(long = "cap")]
+		capabilities: Option<Vec<String>>,
 	},
 	Delete {
 		id: String,
@@ -210,6 +247,14 @@ struct TaskRow {
 	priority: String,
 	assignee: String,
 	labels: String,
+}
+
+#[derive(Tabled)]
+struct RoleRow {
+	id: String,
+	name: String,
+	capabilities: String,
+	description: String,
 }
 
 #[derive(Tabled)]
@@ -303,8 +348,8 @@ fn run(db: &Database, cmd: Commands) -> datubyte_task_core::error::Result<()> {
 			}
 		},
 		Commands::Task { cmd } => match cmd {
-			TaskCmd::List { project, status, epic, assignee, label, kind, parent } => {
-				let filter = TaskFilter { status, epic_id: epic, assignee, label, kind, parent_id: parent };
+			TaskCmd::List { project, status, epic, assignee, label, kind, parent, role } => {
+				let filter = TaskFilter { status, epic_id: epic, assignee, label, kind, parent_id: parent, role_id: role };
 				let tasks = db.list_tasks(&project, &filter)?;
 				let rows: Vec<TaskRow> = tasks
 					.into_iter()
@@ -320,7 +365,7 @@ fn run(db: &Database, cmd: Commands) -> datubyte_task_core::error::Result<()> {
 					.collect();
 				println!("{}", Table::new(rows));
 			}
-			TaskCmd::Create { project, title, epic, kind, parent, priority, assignee, label } => {
+			TaskCmd::Create { project, title, epic, kind, parent, priority, assignee, role, label } => {
 				let t = db.create_task(&project, CreateTask {
 					title,
 					description: String::new(),
@@ -329,6 +374,7 @@ fn run(db: &Database, cmd: Commands) -> datubyte_task_core::error::Result<()> {
 					kind,
 					priority,
 					assignee,
+					role_id: role,
 					labels: label,
 				})?;
 				println!("created {} {} ({})", t.kind, t.title, t.id);
@@ -347,6 +393,9 @@ fn run(db: &Database, cmd: Commands) -> datubyte_task_core::error::Result<()> {
 				println!("status:      {}", t.status);
 				println!("priority:    {}", t.priority);
 				println!("assignee:    {}", t.assignee.as_deref().unwrap_or("-"));
+				if let Some(ref role_id) = t.role_id {
+					println!("role:        {role_id}");
+				}
 				if !t.labels.is_empty() {
 					let names: Vec<_> = t.labels.iter().map(|l| l.name.as_str()).collect();
 					println!("labels:      {}", names.join(", "));
@@ -377,7 +426,7 @@ fn run(db: &Database, cmd: Commands) -> datubyte_task_core::error::Result<()> {
 				println!("created:     {}", t.created_at);
 				println!("updated:     {}", t.updated_at);
 			}
-			TaskCmd::Update { id, title, description, status, priority, assignee, epic, kind } => {
+			TaskCmd::Update { id, title, description, status, priority, assignee, epic, kind, role } => {
 				let t = db.update_task(&id, UpdateTask {
 					title,
 					description,
@@ -386,6 +435,7 @@ fn run(db: &Database, cmd: Commands) -> datubyte_task_core::error::Result<()> {
 					assignee,
 					epic_id: epic,
 					kind,
+					role_id: role,
 				})?;
 				println!("updated {} {} ({})", t.kind, t.title, t.id);
 			}
@@ -432,6 +482,42 @@ fn run(db: &Database, cmd: Commands) -> datubyte_task_core::error::Result<()> {
 			}
 			TaskCmd::Delete { id } => {
 				db.delete_task(&id)?;
+				println!("deleted");
+			}
+		},
+		Commands::Role { cmd } => match cmd {
+			RoleCmd::List => {
+				let roles = db.list_roles()?;
+				let rows: Vec<RoleRow> = roles
+					.into_iter()
+					.map(|r| RoleRow {
+						id: r.id,
+						name: r.name,
+						capabilities: r.capabilities.join(", "),
+						description: r.description,
+					})
+					.collect();
+				println!("{}", Table::new(rows));
+			}
+			RoleCmd::Create { name, description, capabilities } => {
+				let r = db.create_role(CreateRole { name, description, capabilities })?;
+				println!("created role {} ({})", r.name, r.id);
+			}
+			RoleCmd::Show { id } => {
+				let r = db.get_role(&id)?;
+				println!("id:           {}", r.id);
+				println!("name:         {}", r.name);
+				println!("description:  {}", r.description);
+				println!("capabilities: {}", if r.capabilities.is_empty() { "-".to_string() } else { r.capabilities.join(", ") });
+				println!("created:      {}", r.created_at);
+				println!("updated:      {}", r.updated_at);
+			}
+			RoleCmd::Update { id, name, description, capabilities } => {
+				let r = db.update_role(&id, UpdateRole { name, description, capabilities })?;
+				println!("updated role {} ({})", r.name, r.id);
+			}
+			RoleCmd::Delete { id } => {
+				db.delete_role(&id)?;
 				println!("deleted");
 			}
 		},

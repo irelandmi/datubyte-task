@@ -51,6 +51,14 @@ pub fn api_routes() -> Router<AppState> {
 			"/api/tasks/{id}/events",
 			get(handlers::list_task_events).post(handlers::create_task_event),
 		)
+		// Roles
+		.route("/api/roles", get(handlers::list_roles).post(handlers::create_role))
+		.route(
+			"/api/roles/{id}",
+			get(handlers::get_role)
+				.patch(handlers::update_role)
+				.delete(handlers::delete_role),
+		)
 		// Labels
 		.route("/api/labels", get(handlers::list_labels).post(handlers::create_label))
 		.route("/api/labels/{id}", delete(handlers::delete_label))
